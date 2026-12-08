@@ -27,3 +27,5 @@ class ApiClient:
             url=f"{self._BASE_URL}/{path}",
             json=payload.model_dump(),
         )
+
+
