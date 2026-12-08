@@ -1,12 +1,145 @@
-on: workflow_dispatch
+name: API tests
+
+on:
+  push:
+    branches:
+      - "**"            # любая ветка, включая master (мердж PR — это push в master)
+  pull_request:
+    types: [opened]     # только создание PR
+  workflow_dispatch:    # ручной запуск
+
+permissions:
+  contents: read
+
+env:
+  # Python & Dependencies
+  PYTHON_VERSION: "3.12"
+  CACHE_DEPENDENCY_PATH: pyproject.toml
+
+  # Allure & Pages Paths
+  ALLURE_PAGES_BRANCH: gh-pages
+  ALLURE_RESULTS_DIR: allure-results
+  ALLURE_REPORT_DIR: allure-report
+  ALLURE_HISTORY_DIR: allure-history
+  ALLURE_GH_PAGES_DIR: gh-pages
+
+  # Artifact Names
+  ALLURE_REPORT_ARTIFACT_NAME: allure-report
+  ALLURE_HISTORY_ARTIFACT_NAME: allure-history
+
+  # Allure Settings
+  REPORT_NAME: "API tests"
+  KEEP_REPORTS: 20
+  REPORT_RETENTION_DAYS: 7
+  HISTORY_RETENTION_DAYS: 1
+
+  # Commit Message
+  COMMIT_MESSAGE_PREFIX: "ci: Allure report for"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # на дефолтной ветке прогон не отменяем — публикация не должна обрываться на середине
+  cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
 
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
-          python-version: "3.12"
-      - run: pip install -e ".[test]"
-      - run: pytest
+          persist-credentials: false
+
+      - name: Get Allure history
+        uses: actions/checkout@v4
+        continue-on-error: true      # при первом прогоне ветки gh-pages ещё нет
+        with:
+          ref: gh-pages
+          path: gh-pages
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: ${{ env.CACHE_DEPENDENCY_PATH }}
+
+      - name: Install dependencies
+        run: python -m pip install -e ".[test]"
+
+      - name: Run tests
+        run: python -m pytest --alluredir=${{ env.ALLURE_RESULTS_DIR }} --clean-alluredir
+
+      - name: Build Allure report
+        if: always() && !cancelled()
+        uses: simple-elf/allure-report-action@v1.15
+        with:
+          allure_results: ${{ env.ALLURE_RESULTS_DIR }}
+          allure_report: ${{ env.ALLURE_REPORT_DIR }}
+          allure_history: ${{ env.ALLURE_HISTORY_DIR }}
+          gh_pages: ${{ env.ALLURE_GH_PAGES_DIR }}
+          keep_reports: ${{ env.KEEP_REPORTS }}
+          report_name: ${{ env.REPORT_NAME }}
+
+      - name: Upload Allure report
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ALLURE_REPORT_ARTIFACT_NAME }}
+          path: ${{ env.ALLURE_REPORT_DIR }}
+          retention-days: ${{ env.REPORT_RETENTION_DAYS }}
+          if-no-files-found: warn
+
+      - name: Upload Allure history
+        if: >-
+          always() && !cancelled() &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          github.ref_name == github.event.repository.default_branch
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ALLURE_HISTORY_ARTIFACT_NAME }}
+          path: ${{ env.ALLURE_HISTORY_DIR }}
+          retention-days: ${{ env.HISTORY_RETENTION_DAYS }}          # нужен только для передачи во второй job
+          if-no-files-found: warn
+
+  publish:
+    name: Publish report to Pages
+    needs: tests
+    if: >-
+      always() && !cancelled() &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write                # право записи только у этого job
+
+    steps:
+      - name: Download Allure history
+        id: download
+        continue-on-error: true      # отчёта может не быть, если тесты не дошли до запуска
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.ALLURE_HISTORY_ARTIFACT_NAME }}
+          path: ${{ env.ALLURE_HISTORY_DIR }}
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        if: steps.download.outcome == 'success'
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: ${{ env.ALLURE_PAGES_BRANCH }}
+          publish_dir: ${{ env.ALLURE_HISTORY_DIR }}
+          commit_message: "${{ env.COMMIT_MESSAGE_PREFIX }} ${{ github.sha }}"
+
+      - name: Link report in run summary
+        if: steps.deploy.outcome == 'success'
+        env:
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.event.repository.name }}
+        run: |
+          echo "[Allure report](https://${OWNER,,}.github.io/${REPO}/) — run ${{ github.run_number }}" >> "$GITHUB_STEP_SUMMARY"
