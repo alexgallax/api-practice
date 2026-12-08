@@ -16,6 +16,11 @@ dependencies = [
     "pydantic>=2.14",
 ]
 
+[project.optional-dependencies]
+test = [
+    "allure-pytest>=2.13",
+]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["api_practice*"]
