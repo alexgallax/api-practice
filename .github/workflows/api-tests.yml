@@ -15,6 +15,13 @@ env:
   PYTHON_VERSION: "3.12"
   CACHE_DEPENDENCY_PATH: pyproject.toml
 
+  ALLURE_RESULTS_DIR: allure-results
+  ALLURE_REPORT_DIR: allure-report
+
+  ALLURE_ARTIFACT_NAME: allure-report
+
+  RETENTION_DAYS: 7
+
 jobs:
   tests:
     runs-on: ubuntu-24.04
@@ -38,3 +45,19 @@ jobs:
 
       - name: Run Tests
         run: python -m pytest
+
+      - name: Build Allure Report
+        if: always() && !canceled()
+        uses: simple-elf/allure-report-action@v1.15
+        with:
+          allure-results: ${{ env.ALLURE_RESULTS_DIR }}
+          allure-report: ${{ env.ALLURE_REPORT_DIR }}
+
+      - name: Upload Allure report
+        if: always() && !canceled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ALLURE_ARTIFACT_NAME }}
+          path: ${{ env.ALLURE_REPORT_DIR }}
+          retention-days: ${{ env.RETENTION_DAYS }}
+          if-no-files-found: warn
