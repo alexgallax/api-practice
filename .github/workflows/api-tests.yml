@@ -17,8 +17,13 @@ env:
 
   ALLURE_RESULTS_DIR: allure-results
   ALLURE_REPORT_DIR: allure-report
+  ALLURE_PAGES_BRANCH: gh-pages
+  ALLURE_GH_PAGES_DIR: gh-pages
 
   ALLURE_ARTIFACT_NAME: allure-report
+
+  ALLURE_HISTORY_ARTIFACT_NAME: allure-history
+  ALLURE_HISTORY_DIR: allure-history
 
   RETENTION_DAYS: 7
 
@@ -31,6 +36,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
+
+      - name: Get Allure history
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ALLURE_PAGES_BRANCH }}
+          path: ${{ env.ALLURE_GH_PAGES_DIR }}
           persist-credentials: false
 
       - name: Setup Python
@@ -61,3 +73,45 @@ jobs:
           path: ${{ env.ALLURE_REPORT_DIR }}
           retention-days: ${{ env.RETENTION_DAYS }}
           if-no-files-found: warn
+
+      - name: Upload Allure history
+        if: >-
+          always() && !cancelled() &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          github.ref_name == github.event.repository.default_branch
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ALLURE_HISTORY_ARTIFACT_NAME }}
+          path: ${{ env.ALLURE_HISTORY_DIR }}
+          retention-days: ${{ env.HISTORY_RETENTION_DAYS }}
+          if-no-files-found: warn
+
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Download Allure history
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.ALLURE_HISTORY_ARTIFACT_NAME }}
+          path: ${{ env.ALLURE_HISTORY_DIR }}
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        if: steps.download.outcome == 'success'
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: ${{ env.ALLURE_PAGES_BRANCH }}
+          publish_dir: ${{ env.ALLURE_HISTORY_DIR }}
+          commit_message: "${{ env.COMMIT_MESSAGE_PREFIX }} ${{ github.sha }}"
+
+      - name: Link report
+        env:
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.event.repository.name }}
+        run: |
+          echo "[Allure report](https://${OWNER,,}.github.io/${REPO}/) — run ${{ github.run_number }}" >> "$GITHUB_STEP_SUMMARY"          
